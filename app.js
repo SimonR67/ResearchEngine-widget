@@ -66,6 +66,7 @@
     state.tab = t;
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === t); });
     document.querySelectorAll(".tab").forEach(function (d) { d.hidden = d.id !== "tab-" + t; });
+    if (t === "outreach") renderOutreach();
     if (t === "market") renderMarket();
     if (t === "digests") renderDigests();
   }
@@ -81,6 +82,7 @@
     setStatus("");
     renderLists();
     showTab(state.tab);
+    outreachCount();
   }
 
   function by(status) { return state.rows.filter(function (r) { return r.status === status; }); }
@@ -210,6 +212,147 @@
       if (x.error) setStatus("Could not save notes: " + x.error.message, true); else { await loadAll(); setStatus("Saved."); }
     });
     cardEl.appendChild(ta); cardEl.appendChild(el("div", { class: "actions" }, [save]));
+  }
+
+  // ---------- Outreach tab ----------
+  async function outreachCount() {
+    try {
+      var a = await db.from("input_requests").select("id", { count: "exact", head: true }).eq("status", "open");
+      var b = await db.from("outreach_drafts").select("id", { count: "exact", head: true }).eq("status", "draft");
+      var n = (a.count || 0) + (b.count || 0);
+      $("n-outreach").textContent = n ? "(" + n + ")" : "";
+    } catch (e) { /* count is cosmetic */ }
+  }
+
+  function section(title, note) {
+    var s = el("div", { class: "sect" }, [el("h2", { text: title })]);
+    if (note) s.appendChild(el("div", { class: "meta", text: note }));
+    return s;
+  }
+
+  async function renderOutreach() {
+    var box = $("tab-outreach"); box.textContent = "";
+    box.appendChild(el("div", { class: "meta", text: "Loading..." }));
+    var today = new Date().toISOString().slice(0, 10);
+    var res = await Promise.all([
+      db.from("input_requests").select("id,kind,payload,entities(name)").eq("status", "open").order("created_at", { ascending: true }),
+      db.from("outreach_drafts").select("id,process,subject,body,cc_jason,evidence,outreach_contacts(full_name,email,email_status,job_title),entities(name)").eq("status", "draft").order("created_at", { ascending: true }),
+      db.from("outreach_decisions").select("entity_id,decision,decided_on,revisit_on").order("decided_on", { ascending: false }),
+      db.from("outreach_contacts").select("entity_id,process"),
+      db.from("outreach_reviews").select("review_date,html,stats").order("review_date", { ascending: false }).limit(1)
+    ]);
+    box.textContent = "";
+    for (var i = 0; i < res.length; i++) if (res[i].error) { box.appendChild(el("div", { class: "msg err", text: res[i].error.message })); return; }
+    var reqs = res[0].data || [], drafts = res[1].data || [], decs = res[2].data || [], cons = res[3].data || [], rev = (res[4].data || [])[0];
+
+    // 1. Needs your input
+    var s1 = section("Needs your input (" + reqs.length + ")", "Answers are applied to HubSpot and the tracker within about 15 minutes.");
+    if (!reqs.length) s1.appendChild(el("div", { class: "empty", text: "Nothing needs your input." }));
+    reqs.forEach(function (q) {
+      var p = q.payload || {}, c = el("div", { class: "card" });
+      var co = (q.entities && q.entities.name) || p.company || "";
+      if (q.kind === "missing_title") {
+        c.appendChild(el("h3", { text: "Job title missing: " + (p.name || "") }));
+        c.appendChild(el("div", { class: "meta", text: (p.email || "") + (co ? " | " + co : "") }));
+        var inp = el("input", { placeholder: "e.g. CFO", maxlength: "120" });
+        c.appendChild(el("div", { class: "actions" }, [inp, btn("Save title", "primary", function () { if (inp.value.trim()) answerReq(q.id, inp.value.trim()); })]));
+      } else if (q.kind === "unlinked_contact") {
+        c.appendChild(el("h3", { text: "Link " + (p.name || "this contact") + " to " + co + "?" }));
+        c.appendChild(el("div", { class: "meta", text: (p.email || "") + " is not linked to the " + co + " company record in HubSpot." }));
+        c.appendChild(el("div", { class: "actions" }, [btn("Yes, link them", "good", function () { answerReq(q.id, "yes"); }), btn("No", "bad", function () { answerReq(q.id, "no"); })]));
+      } else if (q.kind === "similar_domain") {
+        c.appendChild(el("h3", { text: "Is " + (p.domain || "this domain") + " the same company as " + co + "?" }));
+        c.appendChild(el("div", { class: "meta", text: "Found on contact " + (p.email || "") + ". A yes adds the domain to " + co + " for future matching." }));
+        c.appendChild(el("div", { class: "actions" }, [btn("Yes, same company", "good", function () { answerReq(q.id, "yes"); }), btn("No", "bad", function () { answerReq(q.id, "no"); })]));
+      } else {
+        c.appendChild(el("h3", { text: q.kind }));
+        c.appendChild(el("div", { class: "meta", text: JSON.stringify(p).slice(0, 300) }));
+        c.appendChild(el("div", { class: "actions" }, [btn("Dismiss", "ghost", function () { answerReq(q.id, "dismiss"); })]));
+      }
+      s1.appendChild(c);
+    });
+    box.appendChild(s1);
+
+    // 2. Company decisions (Process A, one at a time)
+    var emailedB = {}; cons.forEach(function (c) { if (c.process === "B") emailedB[c.entity_id] = true; });
+    var latestDec = {}; decs.forEach(function (d) { if (!latestDec[d.entity_id]) latestDec[d.entity_id] = d; });
+    var pending = by("tracked").filter(function (r) {
+      if (emailedB[r.entity_id]) return false;
+      var d = latestDec[r.entity_id];
+      if (!d) return true;
+      if (d.decision === "no" && d.revisit_on && d.revisit_on <= today) return true;
+      return false;
+    });
+    var s2 = section("Send outreach to these companies? (" + pending.length + ")", "Never emailed yet (Process A). Yes starts contact research. No pauses the company for 90 days and records today's date.");
+    if (!pending.length) s2.appendChild(el("div", { class: "empty", text: "No companies waiting for a decision." }));
+    pending.forEach(function (r) {
+      var e = r.entities || {};
+      var c = el("div", { class: "card" }, [
+        el("div", { class: "row" }, [el("div", null, [el("h3", { text: e.name || "Unknown" }), el("div", { class: "meta", text: [e.country, e.segment].filter(Boolean).join(" | ") })]), r.discovery_score != null ? el("div", { class: "score", text: String(Math.round(Number(r.discovery_score))) }) : null])
+      ]);
+      c.appendChild(el("div", { class: "actions" }, [
+        btn("Yes, find contacts", "good", function () { decide(r.entity_id, "yes"); }),
+        btn("Not now", "bad", function () { decide(r.entity_id, "no"); })
+      ]));
+      s2.appendChild(c);
+    });
+    box.appendChild(s2);
+
+    // 3. Drafts to approve
+    var s3 = section("Drafts to approve (" + drafts.length + ")", "Nothing is sent until you press Approve and send. Email addresses marked estimated are guesses.");
+    if (!drafts.length) s3.appendChild(el("div", { class: "empty", text: "No drafts waiting." }));
+    drafts.forEach(function (d) {
+      var k = d.outreach_contacts || {}, c = el("div", { class: "card" });
+      c.appendChild(el("h3", { text: (k.full_name || "") + (k.job_title ? ", " + k.job_title : "") + " at " + ((d.entities && d.entities.name) || "") }));
+      c.appendChild(el("div", { class: "meta" }, [pill("Process " + (d.process || "?")), pill(k.email || "no email"), pill(k.email_status || "")]));
+      var sub = el("input", { maxlength: "200" }); sub.value = d.subject || "";
+      var ta = el("textarea", { maxlength: "6000", rows: "12" }); ta.value = d.body || "";
+      var cc = el("input", { type: "checkbox" }); cc.checked = d.cc_jason !== false;
+      c.appendChild(el("label", null, ["Subject", sub]));
+      c.appendChild(el("label", null, ["Message", ta]));
+      c.appendChild(el("label", { class: "inline" }, [cc, " Copy Jason in"]));
+      var ev = (d.evidence || []).map(function (x) { return safeUrl(x && x.url); }).filter(Boolean);
+      if (ev.length) { var u = el("div", { class: "meta" }, ["Sources: "]); ev.forEach(function (x) { u.appendChild(el("a", { href: x, target: "_blank", rel: "noopener noreferrer", text: "link " })); }); c.appendChild(u); }
+      c.appendChild(el("div", { class: "actions" }, [
+        btn("Approve and send", "good", function () { saveDraft(d.id, sub.value, ta.value, cc.checked, "approved"); }),
+        btn("Save edits", "primary", function () { saveDraft(d.id, sub.value, ta.value, cc.checked, "draft"); }),
+        btn("Skip", "bad", function () { saveDraft(d.id, sub.value, ta.value, cc.checked, "skipped"); })
+      ]));
+      s3.appendChild(c);
+    });
+    box.appendChild(s3);
+
+    // 4. Latest weekly review
+    var s4 = section("Latest weekly review" + (rev ? " (" + rev.review_date + ")" : ""), "Who we already email (Process B) and who is new (Process A).");
+    if (rev && rev.html) { var f = el("iframe", { sandbox: "", title: "weekly outreach review" }); f.srcdoc = rev.html; s4.appendChild(f); }
+    else s4.appendChild(el("div", { class: "empty", text: "No review yet. It runs on Mondays at 06:20." }));
+    box.appendChild(s4);
+    outreachCount();
+  }
+
+  async function answerReq(id, answer) {
+    setStatus("Saving...");
+    var st = answer === "dismiss" ? "dismissed" : "answered";
+    var r = await db.from("input_requests").update({ answer: answer, status: st, answered_at: new Date().toISOString() }).eq("id", id);
+    if (r.error) { setStatus("Could not save: " + r.error.message, true); return; }
+    setStatus("Saved."); renderOutreach();
+  }
+  async function decide(entityId, decision) {
+    setStatus("Saving...");
+    var row = { entity_id: entityId, decision: decision };
+    if (decision === "no") row.revisit_on = new Date(Date.now() + 90 * 864e5).toISOString().slice(0, 10);
+    var r = await db.from("outreach_decisions").insert(row);
+    if (r.error) { setStatus("Could not save: " + r.error.message, true); return; }
+    setStatus("Saved."); renderOutreach();
+  }
+  async function saveDraft(id, subject, body, cc, status) {
+    if (!subject.trim() || !body.trim()) { setStatus("Subject and message cannot be empty.", true); return; }
+    setStatus("Saving...");
+    var upd = { subject: subject.trim(), body: body, cc_jason: cc, status: status };
+    if (status === "approved") upd.approved_at = new Date().toISOString();
+    var r = await db.from("outreach_drafts").update(upd).eq("id", id);
+    if (r.error) { setStatus("Could not save: " + r.error.message, true); return; }
+    setStatus(status === "approved" ? "Approved. It will be sent within a few minutes." : "Saved."); renderOutreach();
   }
 
   async function renderMarket() {

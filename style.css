@@ -39,3 +39,6 @@ input,select,textarea{font:inherit;padding:6px 8px;border-radius:8px;border:1px 
 textarea{width:100%;min-height:60px}
 footer{max-width:1100px;margin:0 auto;padding:16px 20px 30px;color:var(--mute);font-size:12px}
 .empty{color:var(--mute);padding:18px;border:1px dashed var(--line);border-radius:12px}
+
+.sect{margin:18px 0}.sect h2{font-size:17px;margin:0 0 4px}
+label.inline{flex-direction:row;align-items:center;gap:6px;margin:6px 0}
