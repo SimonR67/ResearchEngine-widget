@@ -377,6 +377,13 @@
     renderResponses(); responsesCount();
   }
 
+  async function setBounced(contactId, when) {
+    if (!contactId) return;
+    var r = await db.from("outreach_contacts").update({ bounced_at: when }).eq("id", contactId);
+    if (r.error) { setStatus("Could not update: " + r.error.message, true); return; }
+    renderResponses();
+  }
+
   function responseCard(x, withActions) {
     var k = x.outreach_contacts || {};
     var who = (k.full_name || x.from_name || x.from_email || "Unknown") + (k.job_title ? ", " + k.job_title : "") + (x.entities && x.entities.name ? " at " + x.entities.name : "");
@@ -389,6 +396,14 @@
     c.appendChild(el("div", { class: "meta" }, metaBits));
     if (x.subject) c.appendChild(el("div", { class: "subj", text: x.subject }));
     if (x.snippet) c.appendChild(el("div", { class: "snippet", text: x.snippet }));
+    if (x.kind === "bounce") {
+      var kk = x.outreach_contacts || {};
+      var stopped = !!kk.bounced_at;
+      c.appendChild(el("div", { class: "meta", text: stopped ? "Emailing to " + (kk.email || "this address") + " is stopped." : "Emailing to " + (kk.email || "this address") + " is allowed again." }));
+      c.appendChild(el("div", { class: "actions" }, [stopped
+        ? btn("Allow emailing again", "ghost", function () { setBounced(x.contact_id, null); })
+        : btn("Stop emailing this address", "bad", function () { setBounced(x.contact_id, new Date().toISOString()); })]));
+    }
     if (withActions) {
       var acts = el("div", { class: "actions" });
       if (/^[0-9a-f]+$/i.test(x.thread_id || "")) acts.appendChild(el("a", { class: "btnlink", href: "https://mail.google.com/mail/u/0/#inbox/" + x.thread_id, target: "_blank", rel: "noopener noreferrer", text: "Open in Gmail" }));
@@ -401,7 +416,7 @@
   async function renderResponses() {
     var box = $("tab-responses"); box.textContent = "";
     box.appendChild(el("div", { class: "meta", text: "Loading..." }));
-    var r = await db.from("outreach_responses").select("id,kind,from_email,from_name,subject,snippet,received_at,seen,thread_id,outreach_contacts(full_name,job_title),entities(name)").order("received_at", { ascending: false }).limit(200);
+    var r = await db.from("outreach_responses").select("id,kind,contact_id,from_email,from_name,subject,snippet,received_at,seen,thread_id,outreach_contacts(full_name,job_title,email,bounced_at),entities(name)").order("received_at", { ascending: false }).limit(200);
     box.textContent = "";
     if (r.error) { box.appendChild(el("div", { class: "msg err", text: r.error.message })); return; }
     var all = r.data || [];
@@ -418,7 +433,7 @@
 
     if (bounces.length) {
       var d1 = el("details", { class: "add" }, [el("summary", { text: "Bounced or blocked (" + bounces.length + ")" })]);
-      d1.appendChild(el("div", { class: "meta", text: "These emails did not arrive. The address may be wrong or the company blocked it." }));
+      d1.appendChild(el("div", { class: "meta", text: "These emails did not arrive. No further emails are sent to these addresses unless you allow it again." }));
       bounces.forEach(function (x) { d1.appendChild(responseCard(x, false)); });
       box.appendChild(d1);
     }
