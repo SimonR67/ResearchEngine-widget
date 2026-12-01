@@ -67,6 +67,7 @@
     document.querySelectorAll("#tabs button").forEach(function (b) { b.classList.toggle("on", b.getAttribute("data-tab") === t); });
     document.querySelectorAll(".tab").forEach(function (d) { d.hidden = d.id !== "tab-" + t; });
     if (t === "outreach") renderOutreach();
+    if (t === "responses") renderResponses();
     if (t === "market") renderMarket();
     if (t === "digests") renderDigests();
   }
@@ -83,6 +84,7 @@
     renderLists();
     showTab(state.tab);
     outreachCount();
+    responsesCount();
   }
 
   function by(status) { return state.rows.filter(function (r) { return r.status === status; }); }
@@ -353,6 +355,79 @@
     var r = await db.from("outreach_drafts").update(upd).eq("id", id);
     if (r.error) { setStatus("Could not save: " + r.error.message, true); return; }
     setStatus(status === "approved" ? "Approved. It will be sent within a few minutes." : "Saved."); renderOutreach();
+  }
+
+  // ---------- Responses tab ----------
+  async function responsesCount() {
+    try {
+      var r = await db.from("outreach_responses").select("id", { count: "exact", head: true }).eq("kind", "reply").eq("seen", false);
+      $("n-responses").textContent = r.count ? "(" + r.count + ")" : "";
+    } catch (e) { /* count is cosmetic */ }
+  }
+
+  function fmtWhen(iso) {
+    var d = new Date(iso);
+    return isNaN(d) ? "" : d.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  }
+
+  async function markSeen(ids) {
+    if (!ids.length) return;
+    var r = await db.from("outreach_responses").update({ seen: true }).in("id", ids);
+    if (r.error) { setStatus("Could not update: " + r.error.message, true); return; }
+    renderResponses(); responsesCount();
+  }
+
+  function responseCard(x, withActions) {
+    var k = x.outreach_contacts || {};
+    var who = (k.full_name || x.from_name || x.from_email || "Unknown") + (k.job_title ? ", " + k.job_title : "") + (x.entities && x.entities.name ? " at " + x.entities.name : "");
+    var c = el("div", { class: "card" + (x.kind === "reply" && !x.seen ? " new" : "") });
+    c.appendChild(el("h3", { text: who }));
+    var metaBits = [];
+    if (x.kind === "reply" && !x.seen) metaBits.push(el("span", { class: "pill hot", text: "New" }));
+    metaBits.push(pill(fmtWhen(x.received_at)));
+    metaBits.push(pill(x.from_email || ""));
+    c.appendChild(el("div", { class: "meta" }, metaBits));
+    if (x.subject) c.appendChild(el("div", { class: "subj", text: x.subject }));
+    if (x.snippet) c.appendChild(el("div", { class: "snippet", text: x.snippet }));
+    if (withActions) {
+      var acts = el("div", { class: "actions" });
+      if (/^[0-9a-f]+$/i.test(x.thread_id || "")) acts.appendChild(el("a", { class: "btnlink", href: "https://mail.google.com/mail/u/0/#inbox/" + x.thread_id, target: "_blank", rel: "noopener noreferrer", text: "Open in Gmail" }));
+      if (!x.seen) acts.appendChild(btn("Mark as read", "good", function () { markSeen([x.id]); }));
+      c.appendChild(acts);
+    }
+    return c;
+  }
+
+  async function renderResponses() {
+    var box = $("tab-responses"); box.textContent = "";
+    box.appendChild(el("div", { class: "meta", text: "Loading..." }));
+    var r = await db.from("outreach_responses").select("id,kind,from_email,from_name,subject,snippet,received_at,seen,thread_id,outreach_contacts(full_name,job_title),entities(name)").order("received_at", { ascending: false }).limit(200);
+    box.textContent = "";
+    if (r.error) { box.appendChild(el("div", { class: "msg err", text: r.error.message })); return; }
+    var all = r.data || [];
+    var replies = all.filter(function (x) { return x.kind === "reply"; });
+    var bounces = all.filter(function (x) { return x.kind === "bounce"; });
+    var autos = all.filter(function (x) { return x.kind === "auto"; });
+    var unseen = replies.filter(function (x) { return !x.seen; });
+
+    var s1 = section("Replies (" + replies.length + ")", "The inbox is checked at 11:00 and 16:00 UK time. Anyone who replies is paused from further emails.");
+    if (unseen.length) s1.appendChild(el("div", { class: "actions" }, [btn("Mark all as read", "ghost", function () { markSeen(unseen.map(function (x) { return x.id; })); })]));
+    if (!replies.length) s1.appendChild(el("div", { class: "empty", text: "No replies yet." }));
+    replies.forEach(function (x) { s1.appendChild(responseCard(x, true)); });
+    box.appendChild(s1);
+
+    if (bounces.length) {
+      var d1 = el("details", { class: "add" }, [el("summary", { text: "Bounced or blocked (" + bounces.length + ")" })]);
+      d1.appendChild(el("div", { class: "meta", text: "These emails did not arrive. The address may be wrong or the company blocked it." }));
+      bounces.forEach(function (x) { d1.appendChild(responseCard(x, false)); });
+      box.appendChild(d1);
+    }
+    if (autos.length) {
+      var d2 = el("details", { class: "add" }, [el("summary", { text: "Automatic replies (" + autos.length + ")" })]);
+      d2.appendChild(el("div", { class: "meta", text: "Out of office, left the company and similar. These do not stop further emails unless the person has left." }));
+      autos.forEach(function (x) { d2.appendChild(responseCard(x, false)); });
+      box.appendChild(d2);
+    }
   }
 
   async function renderMarket() {
