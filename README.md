@@ -1,4 +1,4 @@
-# Research Engine dashboard
+# Intelligent Research Engine dashboard
 
 Static dashboard for the SoftPapaya market and target tracker. Hosted on GitHub Pages.
 
